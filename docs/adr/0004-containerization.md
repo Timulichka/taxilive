@@ -14,7 +14,7 @@
    встановлює залежності у venv, етап `runtime` на `python:3.12-slim` містить лише venv і
    код, працює від користувача з UID 10001 і має `HEALTHCHECK` на `/health`.
 2. Фронтенд: збірка Vite у `node:22-alpine`, віддача статики через
-   `nginx-unprivileged` (гілка mainline); Nginx є єдиною точкою входу і проксіює `/api/<сервіс>/`.
+   `nginx-unprivileged` (гілка mainline, з `apk upgrade`); Nginx є єдиною точкою входу і проксіює `/api/<сервіс>/`.
 3. `docker-compose.yml` описує сервіси разом із PostgreSQL 16 + PostGIS, Redis 7 і Kafka
    (KRaft, без ZooKeeper). Сервіси стартують лише після `service_healthy` своїх
    залежностей; дані PostgreSQL і Redis зберігаються в іменованих томах.

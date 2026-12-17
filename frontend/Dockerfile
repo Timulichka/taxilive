@@ -9,6 +9,10 @@ RUN npm run build
 
 # Етап 2: віддача статики через Nginx без прав root і проксіювання /api/* до сервісів
 FROM nginxinc/nginx-unprivileged:mainline-alpine AS runtime
+# Оновлення пакетів ОС з уже виправленими вразливостями, далі знову непривілейований користувач
+USER root
+RUN apk upgrade --no-cache
+USER 101
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html
 EXPOSE 8080
