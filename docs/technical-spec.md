@@ -84,3 +84,15 @@ TaxiLive - сервіс замовлення таксі з відстеженн�
 - CI у GitHub Actions: gitleaks, ruff, pytest + coverage (≥ 70 %), ESLint, Vitest,
   перевірка актуальності OpenAPI, опційно SonarCloud.
 - Конфіденційні параметри - лише в локальному `.env` (шаблон `.env.example`).
+
+## 9. Що реалізовано на етапі 2
+
+- Multi-stage `services/Dockerfile` для чотирьох сервісів: `python:3.12-slim`, користувач без
+  прав root (UID 10001), `HEALTHCHECK`; `frontend/Dockerfile`: Vite + `nginx-unprivileged`.
+- `docker-compose.yml`: сервіси, фронтенд-шлюз (порт 8080), PostgreSQL 16 + PostGIS,
+  Redis 7, Kafka; `healthcheck` і `depends_on: condition: service_healthy`, томи для даних.
+- Ендпоінт `/ready` у кожному сервісі (перевірка залежностей зі змінної `DEPENDENCIES`).
+- CI: збірка образів, сканування Trivy, публікація в GHCR з тегом git SHA (гілка `main`),
+  smoke-тест усього стека через `docker compose up --wait`.
+- Інтеграційні тести на Testcontainers перенесено на етап, коли сервіси отримають сховище
+  (див. `docs/adr/0004-containerization.md`).

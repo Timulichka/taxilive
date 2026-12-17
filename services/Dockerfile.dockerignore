@@ -1,0 +1,13 @@
+# Файли, що не потрапляють у контекст збірки сервісу
+**/__pycache__
+**/*.py[cod]
+.venv
+venv
+tests
+.pytest_cache
+.ruff_cache
+.coverage
+coverage.xml
+htmlcov
+requirements-dev.txt
+pyproject.toml
