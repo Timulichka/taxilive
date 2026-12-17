@@ -1,0 +1,116 @@
+{{- /* Python-сервіси: ConfigMap + Deployment + Service для кожного елемента .Values.services */ -}}
+{{- range $name, $svc := .Values.services }}
+{{- $ctx := dict "root" $ "name" $name }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "taxilive.labels" $ | nindent 4 }}
+    {{- include "taxilive.selectorLabels" $ctx | nindent 4 }}
+data:
+  {{- range $key, $value := $svc.env }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "taxilive.labels" $ | nindent 4 }}
+    {{- include "taxilive.selectorLabels" $ctx | nindent 4 }}
+    app.kubernetes.io/component: backend
+spec:
+  {{- if not $svc.autoscaling.enabled }}
+  replicas: {{ $svc.replicas }}
+  {{- end }}
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      {{- toYaml $.Values.rollingUpdate | nindent 6 }}
+  selector:
+    matchLabels:
+      {{- include "taxilive.selectorLabels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "taxilive.selectorLabels" $ctx | nindent 8 }}
+        app.kubernetes.io/component: backend
+      annotations:
+        # Зміна ConfigMap змінює хеш і запускає поетапне оновлення Pod
+        checksum/config: {{ toJson $svc.env | sha256sum | trunc 16 }}
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: {{ $name }}
+          image: {{ include "taxilive.image" $ctx }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ $.Values.python.port }}
+          envFrom:
+            - configMapRef:
+                name: {{ $name }}
+          {{- with $svc.secretEnv }}
+          env:
+            {{- range . }}
+            - name: {{ . }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.existingSecret }}
+                  key: {{ . }}
+            {{- end }}
+          {{- end }}
+          # startupProbe дає процесу час запуститися, далі працюють liveness і readiness
+          startupProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          # /ready = 503, доки недоступні залежності (PostgreSQL, Redis, Kafka)
+          readinessProbe:
+            httpGet: {path: /ready, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            {{- toYaml (default $.Values.python.resources $svc.resources) | nindent 12 }}
+          securityContext:
+            {{- include "taxilive.containerSecurityContext" $ | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "taxilive.labels" $ | nindent 4 }}
+    {{- include "taxilive.selectorLabels" $ctx | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "taxilive.selectorLabels" $ctx | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ $.Values.python.port }}
+      targetPort: http
+{{- end }}

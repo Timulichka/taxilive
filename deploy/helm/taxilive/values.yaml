@@ -1,0 +1,120 @@
+# Значення за замовчуванням Helm-чарту TaxiLive.
+# Параметри середовища (тег образів, хост, кількість реплік) перевизначаються файлом значень
+# середовища: для dev він лежить у репозиторії taxilive-gitops (envs/dev/values.yaml), його
+# оновлює CI після публікації образів, а Argo CD синхронізує кластер.
+
+image:
+  registry: ghcr.io/timulichka
+  prefix: taxilive-
+  # Тег образів = git SHA коміту в main (CI публікує образи в GHCR з таким тегом)
+  tag: latest
+  pullPolicy: IfNotPresent
+
+# Secret із конфіденційними параметрами створюється поза Git (на етапі 5 - External Secrets
+# Operator з AWS Secrets Manager). Ключі: POSTGRES_PASSWORD, JWT_SECRET.
+existingSecret: taxilive-secrets
+
+# Спільні налаштування контейнерів Python-сервісів
+python:
+  port: 8000
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+# Стратегія оновлення без простою (NFR-1): нова репліка стає готовою раніше, ніж зупиняється стара
+rollingUpdate:
+  maxSurge: 1
+  maxUnavailable: 0
+
+services:
+  user-service:
+    replicas: 1
+    env:
+      DEPENDENCIES: postgres=postgres:5432
+    secretEnv: [JWT_SECRET]
+    autoscaling:
+      enabled: false
+  ride-service:
+    replicas: 1
+    env:
+      DEPENDENCIES: postgres=postgres:5432,kafka=kafka:9092
+    autoscaling:
+      enabled: false
+  dispatch-service:
+    replicas: 1
+    env:
+      DEPENDENCIES: redis=redis:6379,kafka=kafka:9092
+    autoscaling:
+      enabled: false
+  # Стан і розсилка координат у Redis, тож сервіс масштабується горизонтально
+  location-service:
+    replicas: 2
+    env:
+      DEPENDENCIES: redis=redis:6379,kafka=kafka:9092
+      REDIS_URL: redis://redis:6379/0
+    autoscaling:
+      enabled: true
+      minReplicas: 2
+      maxReplicas: 6
+      targetCPUUtilizationPercentage: 70
+    pdb:
+      minAvailable: 1
+
+frontend:
+  replicas: 2
+  port: 8080
+  resources:
+    requests:
+      cpu: 25m
+      memory: 32Mi
+    limits:
+      cpu: 250m
+      memory: 128Mi
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 4
+    targetCPUUtilizationPercentage: 70
+  pdb:
+    minAvailable: 1
+
+ingress:
+  enabled: true
+  className: nginx
+  host: taxilive.localhost
+  annotations:
+    # Тривалі WebSocket-з'єднання трекінгу
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+  tls:
+    enabled: true
+    secretName: taxilive-tls
+    # ClusterIssuer cert-manager (у dev - самопідписаний, у production - Let's Encrypt)
+    clusterIssuer: taxilive-selfsigned
+  # true: HTTP перенаправляється на HTTPS (NFR-4); у локальному dev можна вимкнути
+  sslRedirect: true
+
+# Інфраструктура даних усередині кластера - лише для dev. У хмарних середовищах (етап 4)
+# її замінюють керовані Amazon RDS, ElastiCache і MSK, а сервіси отримують їхні адреси.
+infra:
+  enabled: true
+  postgres:
+    image: postgis/postgis:16-3.5-alpine
+    storage: 1Gi
+    resources:
+      requests: {cpu: 50m, memory: 128Mi}
+      limits: {cpu: 500m, memory: 512Mi}
+  redis:
+    image: redis:7-alpine
+    resources:
+      requests: {cpu: 25m, memory: 32Mi}
+      limits: {cpu: 250m, memory: 128Mi}
+  kafka:
+    image: apache/kafka:3.9.1
+    resources:
+      requests: {cpu: 100m, memory: 512Mi}
+      limits: {cpu: "1", memory: 1Gi}

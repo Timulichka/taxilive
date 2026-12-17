@@ -1,0 +1,9 @@
+apiVersion: v2
+name: taxilive
+description: TaxiLive - сервіс замовлення таксі з відстеженням поїздки в реальному часі (етап 3, Kubernetes)
+type: application
+version: 0.3.0
+appVersion: "stage-3"
+home: https://github.com/Timulichka/taxilive
+maintainers:
+  - name: Timulichka

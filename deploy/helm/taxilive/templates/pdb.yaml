@@ -1,0 +1,21 @@
+{{- /* PodDisruptionBudget: під час планового обслуговування вузла лишається хоча б minAvailable Pod */ -}}
+{{- $targets := dict "frontend" .Values.frontend }}
+{{- range $name, $svc := .Values.services }}
+{{- $_ := set $targets $name $svc }}
+{{- end }}
+{{- range $name, $c := $targets }}
+{{- with $c.pdb }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "taxilive.labels" $ | nindent 4 }}
+spec:
+  minAvailable: {{ .minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "taxilive.selectorLabels" (dict "root" $ "name" $name) | nindent 6 }}
+{{- end }}
+{{- end }}

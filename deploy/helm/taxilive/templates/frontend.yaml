@@ -1,0 +1,76 @@
+{{- $ctx := dict "root" $ "name" "frontend" }}
+{{- $fe := .Values.frontend }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  labels:
+    {{- include "taxilive.labels" . | nindent 4 }}
+    {{- include "taxilive.selectorLabels" $ctx | nindent 4 }}
+    app.kubernetes.io/component: frontend
+spec:
+  {{- if not $fe.autoscaling.enabled }}
+  replicas: {{ $fe.replicas }}
+  {{- end }}
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      {{- toYaml .Values.rollingUpdate | nindent 6 }}
+  selector:
+    matchLabels:
+      {{- include "taxilive.selectorLabels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "taxilive.selectorLabels" $ctx | nindent 8 }}
+        app.kubernetes.io/component: frontend
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: frontend
+          image: {{ include "taxilive.image" $ctx }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ $fe.port }}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 5
+          resources:
+            {{- toYaml $fe.resources | nindent 12 }}
+          securityContext:
+            {{- include "taxilive.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            # nginx-unprivileged пише pid і тимчасові файли в /tmp
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+  labels:
+    {{- include "taxilive.labels" . | nindent 4 }}
+    {{- include "taxilive.selectorLabels" $ctx | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "taxilive.selectorLabels" $ctx | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ $fe.port }}
+      targetPort: http
