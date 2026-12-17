@@ -65,19 +65,32 @@ class LocationUpdate:
     at: datetime
 
 
+def check_update(previous: LocationUpdate | None, at: datetime) -> None:
+    """Відхиляє застаріле або надто часте оновлення координат одного водія."""
+    if previous is None:
+        return
+    if at <= previous.at:
+        raise TooFrequentUpdateError("Застаріле оновлення координат")
+    if at - previous.at < MIN_UPDATE_INTERVAL:
+        raise TooFrequentUpdateError("Координати надсилаються надто часто")
+
+
+def is_stale(update: LocationUpdate | None, now: datetime) -> bool:
+    """Координати вважаються застарілими, якщо водій не передавав їх довше за STALE_AFTER."""
+    return update is None or now - update.at > STALE_AFTER
+
+
 @dataclass
 class LocationStore:
-    """Останні відомі координати водіїв (на наступних етапах - Redis GEO + Pub/Sub)."""
+    """Останні відомі координати водіїв у пам'яті процесу (локальний запуск і тести).
+
+    У Kubernetes кілька реплік сервісу ділять стан через Redis (див. app/backends.py).
+    """
 
     _last: dict[int, LocationUpdate] = field(default_factory=dict)
 
     def update(self, driver_id: int, point: Point, at: datetime) -> LocationUpdate:
-        previous = self._last.get(driver_id)
-        if previous is not None:
-            if at <= previous.at:
-                raise TooFrequentUpdateError("Застаріле оновлення координат")
-            if at - previous.at < MIN_UPDATE_INTERVAL:
-                raise TooFrequentUpdateError("Координати надсилаються надто часто")
+        check_update(self._last.get(driver_id), at)
         update = LocationUpdate(driver_id, point, at)
         self._last[driver_id] = update
         return update
@@ -86,5 +99,4 @@ class LocationStore:
         return self._last.get(driver_id)
 
     def is_stale(self, driver_id: int, now: datetime) -> bool:
-        update = self._last.get(driver_id)
-        return update is None or now - update.at > STALE_AFTER
+        return is_stale(self._last.get(driver_id), now)

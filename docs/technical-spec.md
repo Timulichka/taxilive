@@ -71,10 +71,15 @@ TaxiLive - сервіс замовлення таксі з відстеженн�
 | Етап | Назва | Ключовий артефакт |
 |---|---|---|
 | 1 | Планування, репозиторій, MVP, CI | Репозиторій із CI на кожен коміт, MVP-сервіси, покриття ≥ 70 % |
-| 2 | Контейнеризація | Docker-образи сервісів, Docker Compose |
-| 3 | Інфраструктура як код | Terraform-модулі AWS (VPC, EKS, RDS, ...) |
-| 4 | Оркестрація та CD | Helm-чарти, Argo CD, середовища dev/staging/prod |
-| 5 | Моніторинг і безпека | Prometheus/Grafana/Loki, Secrets Manager, сповіщення |
+| 2 | Контейнеризація | Docker-образи сервісів у реєстрі, Docker Compose |
+| 3 | Оркестрація (Kubernetes) | Helm-чарт, dev-середовище з GitOps-доставкою (Argo CD) після кожного злиття в `main` |
+| 4 | Автоматизація тестування та IaC | Terraform-модулі AWS (VPC, EKS, RDS, ...), staging, API/E2E/навантажувальні тести |
+| 5 | Моніторинг, credentials і production CD | Prometheus/Grafana/Loki, Secrets Manager + External Secrets, canary (Argo Rollouts) |
+
+Порядок і назви етапів відповідають звіту ЛР1 (у попередній редакції цієї таблиці етапи 3 і 4
+були переставлені). Уточнення етапу 3: dev-середовище розгортається в локальному кластері
+minikube, а кластер Amazon EKS створюється одразу кодом Terraform на етапі 4
+(див. `docs/adr/0005-kubernetes-orchestration.md`).
 
 ## 8. Що реалізовано на етапі 1
 
@@ -96,3 +101,18 @@ TaxiLive - сервіс замовлення таксі з відстеженн�
   smoke-тест усього стека через `docker compose up --wait`.
 - Інтеграційні тести на Testcontainers перенесено на етап, коли сервіси отримають сховище
   (див. `docs/adr/0004-containerization.md`).
+
+## 10. Що реалізовано на етапі 3
+
+- Helm-чарт `deploy/helm/taxilive`: Deployment і Service кожного сервісу, ConfigMap,
+  startup-, liveness- і readiness-проби (`/health`, `/ready`), requests/limits, RollingUpdate
+  (`maxSurge: 1`, `maxUnavailable: 0`), обмежений `securityContext` (non-root, read-only FS).
+- HPA за CPU для `location-service` (2-6) і фронтенду (2-4), PodDisruptionBudget, Ingress
+  (ingress-nginx) із TLS від cert-manager; для dev у чарті є PostgreSQL/PostGIS, Redis і Kafka.
+- `location-service` зберігає останні координати в Redis і розсилає оновлення через Redis
+  Pub/Sub, тому WebSocket-трекінг працює з будь-якою кількістю реплік. Інші сервіси поки
+  мають сховище в пам'яті й працюють в одній репліці до переходу на PostgreSQL.
+- GitOps: репозиторій `taxilive-gitops` (значення середовища dev і Application Argo CD);
+  завдання CI `deploy-dev` після публікації образів записує тег SHA, Argo CD синхронізує кластер.
+- CI: `helm lint` і перевірка відрендерених маніфестів kubeconform у кожному pull request.
+- Секрети (`POSTGRES_PASSWORD`, `JWT_SECRET`) зберігаються в Secret кластера, створеному поза Git.

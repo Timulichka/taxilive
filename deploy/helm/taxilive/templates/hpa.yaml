@@ -1,0 +1,30 @@
+{{- /* HorizontalPodAutoscaler для компонентів з autoscaling.enabled */ -}}
+{{- $targets := dict "frontend" .Values.frontend }}
+{{- range $name, $svc := .Values.services }}
+{{- $_ := set $targets $name $svc }}
+{{- end }}
+{{- range $name, $c := $targets }}
+{{- if $c.autoscaling.enabled }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "taxilive.labels" $ | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ $name }}
+  minReplicas: {{ $c.autoscaling.minReplicas }}
+  maxReplicas: {{ $c.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ $c.autoscaling.targetCPUUtilizationPercentage }}
+{{- end }}
+{{- end }}

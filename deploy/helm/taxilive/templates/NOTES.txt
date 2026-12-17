@@ -1,0 +1,7 @@
+TaxiLive {{ .Chart.AppVersion }} розгорнуто в namespace {{ .Release.Namespace }} (образи з тегом {{ .Values.image.tag }}).
+
+Стан:      kubectl get deploy,sts,svc,hpa,pdb,ingress -n {{ .Release.Namespace }}
+{{- if .Values.ingress.enabled }}
+Застосунок: http{{ if .Values.ingress.tls.enabled }}s{{ end }}://{{ .Values.ingress.host }}/  (у minikube на Windows - через "minikube tunnel")
+Готовність: curl -k https://{{ .Values.ingress.host }}/api/rides/ready
+{{- end }}

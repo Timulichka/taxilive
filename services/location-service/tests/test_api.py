@@ -61,10 +61,18 @@ def test_websocket_tracking(ctx):
     client, clock = ctx
     with client.websocket_connect("/ws/drivers/7") as ws:
         assert ws.receive_json() == {"driver_id": 7, "error": "unknown"}
+        # Нові координати надходять без запиту клієнта (push-розсилка)
         client.post("/drivers/7/location", json={"lat": 50.45, "lon": 30.52})
-        ws.send_text("next")
         assert ws.receive_json()["lat"] == 50.45
         clock.now = T0 + timedelta(seconds=5)
         client.post("/drivers/7/location", json={"lat": 50.46, "lon": 30.52})
-        ws.send_text("next")
         assert ws.receive_json()["lat"] == 50.46
+        # Будь-яке повідомлення клієнта - запит поточної позиції
+        ws.send_text("now")
+        body = ws.receive_json()
+        assert body["lat"] == 50.46 and body["stale"] is False
+
+
+def test_served_by_header(ctx):
+    client, _ = ctx
+    assert client.get("/health").headers["x-served-by"]

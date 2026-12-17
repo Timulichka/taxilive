@@ -1,0 +1,233 @@
+{{- /*
+  Інфраструктура даних для dev-середовища: PostgreSQL + PostGIS, Redis, Kafka (KRaft).
+  Імена Service (postgres, redis, kafka) збігаються з адресами у змінній DEPENDENCIES сервісів.
+  У staging/production (етап 4) infra.enabled=false: використовуються Amazon RDS, ElastiCache, MSK.
+*/ -}}
+{{- if .Values.infra.enabled }}
+{{- $infra := .Values.infra }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-init
+  labels:
+    {{- include "taxilive.labels" . | nindent 4 }}
+data:
+  20-taxilive.sql: |
+    {{- .Files.Get "files/init.sql" | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  labels:
+    {{- include "taxilive.labels" . | nindent 4 }}
+    {{- include "taxilive.selectorLabels" (dict "root" $ "name" "postgres") | nindent 4 }}
+    app.kubernetes.io/component: database
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "taxilive.selectorLabels" (dict "root" $ "name" "postgres") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "taxilive.selectorLabels" (dict "root" $ "name" "postgres") | nindent 8 }}
+        app.kubernetes.io/component: database
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      containers:
+        - name: postgres
+          image: {{ $infra.postgres.image }}
+          ports:
+            - name: postgres
+              containerPort: 5432
+          env:
+            - name: POSTGRES_DB
+              value: taxilive
+            - name: POSTGRES_USER
+              value: taxilive
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.existingSecret }}
+                  key: POSTGRES_PASSWORD
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "taxilive", "-d", "taxilive"]
+            periodSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "taxilive", "-d", "taxilive"]
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          resources:
+            {{- toYaml $infra.postgres.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+      volumes:
+        - name: init
+          configMap:
+            name: postgres-init
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: {{ $infra.postgres.storage }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  labels:
+    {{- include "taxilive.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "taxilive.selectorLabels" (dict "root" $ "name" "postgres") | nindent 4 }}
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+  labels:
+    {{- include "taxilive.labels" . | nindent 4 }}
+    {{- include "taxilive.selectorLabels" (dict "root" $ "name" "redis") | nindent 4 }}
+    app.kubernetes.io/component: cache
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "taxilive.selectorLabels" (dict "root" $ "name" "redis") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "taxilive.selectorLabels" (dict "root" $ "name" "redis") | nindent 8 }}
+        app.kubernetes.io/component: cache
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      containers:
+        - name: redis
+          image: {{ $infra.redis.image }}
+          args: ["redis-server", "--appendonly", "yes"]
+          ports:
+            - name: redis
+              containerPort: 6379
+          readinessProbe:
+            exec:
+              command: ["redis-cli", "ping"]
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: redis
+            periodSeconds: 10
+          resources:
+            {{- toYaml $infra.redis.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        # dev: дані Redis не зберігаються між перезапусками (кеш і Pub/Sub)
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  labels:
+    {{- include "taxilive.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "taxilive.selectorLabels" (dict "root" $ "name" "redis") | nindent 4 }}
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: kafka
+  labels:
+    {{- include "taxilive.labels" . | nindent 4 }}
+    {{- include "taxilive.selectorLabels" (dict "root" $ "name" "kafka") | nindent 4 }}
+    app.kubernetes.io/component: messaging
+spec:
+  serviceName: kafka
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "taxilive.selectorLabels" (dict "root" $ "name" "kafka") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "taxilive.selectorLabels" (dict "root" $ "name" "kafka") | nindent 8 }}
+        app.kubernetes.io/component: messaging
+    spec:
+      # Інакше Kubernetes додає змінні KAFKA_PORT, KAFKA_SERVICE_HOST, які образ Kafka
+      # сприйняв би як параметри брокера
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      containers:
+        - name: kafka
+          image: {{ $infra.kafka.image }}
+          ports:
+            - name: kafka
+              containerPort: 9092
+          env:
+            - {name: KAFKA_NODE_ID, value: "1"}
+            - {name: KAFKA_PROCESS_ROLES, value: "broker,controller"}
+            - {name: KAFKA_LISTENERS, value: "PLAINTEXT://:9092,CONTROLLER://:9093"}
+            - {name: KAFKA_ADVERTISED_LISTENERS, value: "PLAINTEXT://kafka:9092"}
+            - {name: KAFKA_CONTROLLER_LISTENER_NAMES, value: "CONTROLLER"}
+            - {name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP, value: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT"}
+            - {name: KAFKA_CONTROLLER_QUORUM_VOTERS, value: "1@localhost:9093"}
+            - {name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR, value: "1"}
+            - {name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR, value: "1"}
+            - {name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR, value: "1"}
+            - {name: KAFKA_NUM_PARTITIONS, value: "3"}
+            - {name: KAFKA_HEAP_OPTS, value: "-Xms256m -Xmx512m"}
+          readinessProbe:
+            tcpSocket:
+              port: kafka
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: kafka
+            initialDelaySeconds: 60
+            periodSeconds: 15
+          resources:
+            {{- toYaml $infra.kafka.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka
+  labels:
+    {{- include "taxilive.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "taxilive.selectorLabels" (dict "root" $ "name" "kafka") | nindent 4 }}
+  ports:
+    - name: kafka
+      port: 9092
+      targetPort: kafka
+{{- end }}

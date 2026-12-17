@@ -95,6 +95,28 @@ jobs:
         env:
           SONAR_HOST_URL: https://sonarcloud.io
 
+  helm:
+    name: helm chart (lint + kubeconform)
+    runs-on: ubuntu-latest
+    env:
+      KUBECONFORM_VERSION: v0.7.0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.20.1
+      - name: Helm lint
+        run: helm lint deploy/helm/taxilive --strict
+      - name: Render manifests (helm template)
+        run: |
+          helm template taxilive deploy/helm/taxilive --namespace taxilive-dev > rendered.yaml
+          grep -c '^kind:' rendered.yaml
+      - name: Validate against Kubernetes API schemas (kubeconform)
+        run: |
+          curl -sSfL "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" \
+            | tar -xz kubeconform
+          ./kubeconform -strict -summary rendered.yaml
+
   images:
     name: image (${{ matrix.component }})
     needs: [python, frontend]
@@ -189,10 +211,51 @@ jobs:
         if: always()
         run: docker compose down -v
 
+  deploy-dev:
+    name: deploy dev (GitOps)
+    # Лише після злиття в main і успішної публікації образів у GHCR
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [images, compose, helm]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-dev
+      cancel-in-progress: false
+    env:
+      SHA: ${{ github.sha }}
+    steps:
+      - name: Checkout taxilive-gitops (deploy key with write access)
+        uses: actions/checkout@v4
+        with:
+          repository: Timulichka/taxilive-gitops
+          ssh-key: ${{ secrets.GITOPS_DEPLOY_KEY }}
+          path: gitops
+
+      - name: Set image tag for dev
+        working-directory: gitops
+        run: |
+          yq -i '.image.tag = strenv(SHA)' envs/dev/values.yaml
+          git --no-pager diff
+
+      - name: Commit and push
+        working-directory: gitops
+        run: |
+          if git diff --quiet; then
+            echo "::notice::Tag $SHA is already deployed to dev"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "dev: taxilive images ${SHA::7}" -m "Source: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${SHA}"
+          for _ in 1 2 3; do
+            git push && exit 0
+            git pull --rebase
+          done
+          exit 1
+
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [secrets-scan, python, frontend, images, compose]
+    needs: [secrets-scan, python, frontend, helm, images, compose]
     runs-on: ubuntu-latest
     steps:
       - name: All required jobs passed

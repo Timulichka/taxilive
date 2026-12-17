@@ -3,8 +3,8 @@
 [![CI](https://github.com/Timulichka/taxilive/actions/workflows/ci.yml/badge.svg)](https://github.com/Timulichka/taxilive/actions/workflows/ci.yml)
 
 Сервіс замовлення таксі з відстеженням поїздки в реальному часі.
-Навчальний проєкт курсу «Основи DevOps» (варіант 10). Поточний стан - **етап 2**:
-контейнеризація сервісів, Docker Compose, збірка і сканування образів у CI.
+Навчальний проєкт курсу «Основи DevOps» (варіант 10). Поточний стан - **етап 3**:
+розгортання в Kubernetes (Helm-чарт), автомасштабування, GitOps-доставка через Argo CD.
 
 ## Структура
 
@@ -16,7 +16,7 @@ services/
   dispatch-service/   водії в радіусі 5 км, послідовна пропозиція (FR-4)
   location-service/   GPS-координати, ETA, WebSocket-трекінг (FR-5, FR-6)
 frontend/             React + TypeScript (Vite), Vitest; Dockerfile і nginx.conf (шлюз /api/*)
-deploy/postgres/      скрипт ініціалізації БД для docker compose
+deploy/helm/taxilive/ Helm-чарт для Kubernetes (files/init.sql - ініціалізація БД, і для compose)
 docker-compose.yml    локальне середовище: сервіси, PostgreSQL/PostGIS, Redis, Kafka
 docs/
   technical-spec.md   ТЗ
@@ -36,6 +36,24 @@ curl http://localhost:8080/api/rides/ready
 
 Застосунок: http://localhost:8080, API сервісів: `/api/users/`, `/api/rides/`,
 `/api/dispatch/`, `/api/location/`. Зупинка: `docker compose down` (з `-v` - разом із даними).
+
+## Розгортання в Kubernetes
+
+Середовище dev оновлюється автоматично (GitOps): CI публікує образи з тегом git SHA і записує
+тег у репозиторій [taxilive-gitops](https://github.com/Timulichka/taxilive-gitops), а Argo CD
+синхронізує кластер. Ручне встановлення чарту в локальний кластер (minikube):
+
+```bash
+minikube addons enable ingress && minikube addons enable metrics-server
+kubectl create namespace taxilive-dev
+kubectl -n taxilive-dev create secret generic taxilive-secrets \
+  --from-literal=POSTGRES_PASSWORD=<пароль> --from-literal=JWT_SECRET=<ключ>
+helm upgrade --install taxilive deploy/helm/taxilive -n taxilive-dev \
+  --set ingress.tls.enabled=false --set ingress.sslRedirect=false
+kubectl -n taxilive-dev get deploy,svc,hpa,ingress
+```
+
+Застосунок: http://taxilive.localhost/ (на Windows з драйвером docker - через `minikube tunnel`).
 
 ## Локальний запуск без Docker
 
@@ -60,8 +78,9 @@ npm run dev
 
 `.github/workflows/ci.yml`: gitleaks → matrix по сервісах (reusable `python-service.yml`: ruff,
 pytest + coverage ≥ 70 %, перевірка OpenAPI) → фронтенд (ESLint, tsc, Vitest, build) →
-SonarCloud (лише за наявності `SONAR_TOKEN`) → образи (build, Trivy, push у GHCR з гілки `main`) і
-smoke-тест `docker compose` → підсумкова перевірка `ci-ok`.
+SonarCloud (лише за наявності `SONAR_TOKEN`) → Helm-чарт (`helm lint`, kubeconform) → образи (build,
+Trivy, push у GHCR з гілки `main`) і smoke-тест `docker compose` → підсумкова перевірка `ci-ok`.
+Після злиття в `main` завдання `deploy-dev` оновлює тег образів у `taxilive-gitops`.
 
 ## Статус
 

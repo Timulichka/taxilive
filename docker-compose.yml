@@ -20,7 +20,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?задайте POSTGRES_PASSWORD у файлі .env}
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./deploy/postgres/init.sql:/docker-entrypoint-initdb.d/20-taxilive.sql:ro
+      - ./deploy/helm/taxilive/files/init.sql:/docker-entrypoint-initdb.d/20-taxilive.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U taxilive -d taxilive"]
       interval: 5s
@@ -112,6 +112,7 @@ services:
     image: ghcr.io/timulichka/taxilive-location-service:${TAG:-local}
     environment:
       DEPENDENCIES: redis=redis:6379,kafka=kafka:9092
+      REDIS_URL: redis://redis:6379/0
     depends_on:
       redis:
         condition: service_healthy
