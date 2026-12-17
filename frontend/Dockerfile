@@ -8,7 +8,7 @@ COPY . .
 RUN npm run build
 
 # Етап 2: віддача статики через Nginx без прав root і проксіювання /api/* до сервісів
-FROM nginxinc/nginx-unprivileged:stable-alpine AS runtime
+FROM nginxinc/nginx-unprivileged:mainline-alpine AS runtime
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html
 EXPOSE 8080
