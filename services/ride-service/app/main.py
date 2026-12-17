@@ -19,6 +19,7 @@ from app.domain import (
     rate,
     transition,
 )
+from app.readiness import setup_readiness
 
 
 class PointIn(BaseModel):
@@ -75,6 +76,7 @@ def to_out(ride: Ride) -> RideOut:
 
 def create_app(clock: Callable[[], datetime] | None = None) -> FastAPI:
     app = FastAPI(title="TaxiLive ride-service", version="0.1.0")
+    setup_readiness(app)
     app.state.clock = clock or (lambda: datetime.now(UTC))
     app.state.rides = RideRepository()
 

@@ -28,6 +28,7 @@ from app.domain import (
     has_permission,
     normalize_phone,
 )
+from app.readiness import setup_readiness
 
 
 class InMemorySmsSender:
@@ -70,6 +71,7 @@ class UserOut(BaseModel):
 
 def create_app(clock: Callable[[], datetime] | None = None) -> FastAPI:
     app = FastAPI(title="TaxiLive user-service", version="0.1.0")
+    setup_readiness(app)
     app.state.clock = clock or (lambda: datetime.now(UTC))
     app.state.codes = SmsCodeService()
     app.state.users = UserRepository()

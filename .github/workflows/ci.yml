@@ -95,10 +95,104 @@ jobs:
         env:
           SONAR_HOST_URL: https://sonarcloud.io
 
+  images:
+    name: image (${{ matrix.component }})
+    needs: [python, frontend]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [user-service, ride-service, dispatch-service, location-service, frontend]
+    env:
+      COMPONENT: ${{ matrix.component }}
+      IMAGE: ghcr.io/timulichka/taxilive-${{ matrix.component }}
+      SHA: ${{ github.sha }}
+      # Фіксована перевірена версія сканера, архів звіряється з контрольною сумою релізу
+      TRIVY_VERSION: 0.69.3
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        run: |
+          if [ "$COMPONENT" = frontend ]; then
+            context=frontend; dockerfile=frontend/Dockerfile
+          else
+            context="services/$COMPONENT"; dockerfile=services/Dockerfile
+          fi
+          docker build -f "$dockerfile" -t "$IMAGE:$SHA" \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=$SHA" \
+            "$context"
+          docker image ls "$IMAGE"
+
+      - name: Install Trivy
+        run: |
+          base="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
+          file="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -sSfLO "$base/$file"
+          curl -sSfL "$base/trivy_${TRIVY_VERSION}_checksums.txt" | grep " ${file}\$" | sha256sum -c -
+          tar -xzf "$file" trivy
+          ./trivy --version
+
+      - name: Trivy report (HIGH, CRITICAL)
+        run: ./trivy image --scanners vuln --severity HIGH,CRITICAL --no-progress "$IMAGE:$SHA"
+
+      - name: Trivy gate (no fixable CRITICAL)
+        run: >
+          ./trivy image --scanners vuln --severity CRITICAL --ignore-unfixed
+          --exit-code 1 --no-progress --quiet "$IMAGE:$SHA"
+
+      - name: Push to GitHub Container Registry
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag "$IMAGE:$SHA" "$IMAGE:latest"
+          docker push "$IMAGE:$SHA"
+          docker push "$IMAGE:latest"
+
+  compose:
+    name: docker compose (smoke test)
+    needs: [python, frontend]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate throwaway secrets for this run
+        run: |
+          echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" >> .env
+          echo "JWT_SECRET=$(openssl rand -hex 32)" >> .env
+
+      - name: Build and start the stack
+        run: docker compose up -d --build --wait --wait-timeout 300
+
+      - name: Check every service through the frontend gateway
+        run: |
+          curl -fsS http://localhost:8080/healthz
+          for svc in users rides dispatch location; do
+            echo "--- /api/$svc/ready"
+            curl -fsS "http://localhost:8080/api/$svc/ready"
+            echo
+          done
+
+      - name: Containers and logs
+        if: always()
+        run: |
+          docker compose ps -a
+          docker compose logs --no-color --tail=40
+
+      - name: Clean up
+        if: always()
+        run: docker compose down -v
+
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [secrets-scan, python, frontend]
+    needs: [secrets-scan, python, frontend, images, compose]
     runs-on: ubuntu-latest
     steps:
       - name: All required jobs passed
