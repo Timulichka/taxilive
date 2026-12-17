@@ -47,3 +47,7 @@ npm run dev
 `.github/workflows/ci.yml`: gitleaks → matrix по сервісах (reusable `python-service.yml`: ruff,
 pytest + coverage ≥ 70 %, перевірка OpenAPI) → фронтенд (ESLint, tsc, Vitest, build) →
 SonarCloud (лише за наявності `SONAR_TOKEN`) → підсумкова перевірка `ci-ok`.
+
+## Статус
+
+Етап 1 плану (ЛР1) виконано: репозиторій, MVP сервісів, CI з покриттям не менше 70 %.
