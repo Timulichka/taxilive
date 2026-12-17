@@ -86,3 +86,4 @@ Trivy, push у GHCR з гілки `main`) і smoke-тест `docker compose` →
 
 Етап 1 плану (ЛР1) виконано: репозиторій, MVP сервісів, CI з покриттям не менше 70 %.
 Етап 2 виконано: Docker-образи сервісів і фронтенду, Docker Compose, сканування Trivy і GHCR.
+Етап 3 виконано: Helm-чарт, HPA, Ingress з TLS, Redis Pub/Sub у location-service, Argo CD (GitOps).
