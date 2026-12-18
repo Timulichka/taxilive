@@ -111,11 +111,54 @@ jobs:
         run: |
           helm template taxilive deploy/helm/taxilive --namespace taxilive-dev > rendered.yaml
           grep -c '^kind:' rendered.yaml
+      - name: Render production configuration (Rollout, ServiceMonitor, synthetic load)
+        run: |
+          helm template taxilive deploy/helm/taxilive --namespace taxilive-prod \
+            -f deploy/helm/taxilive/ci/prod-values.yaml > rendered-prod.yaml
+          grep '^kind:' rendered-prod.yaml | sort | uniq -c
+
       - name: Validate against Kubernetes API schemas (kubeconform)
         run: |
           curl -sSfL "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" \
             | tar -xz kubeconform
           ./kubeconform -strict -summary rendered.yaml
+          # схеми CRD (Argo Rollouts, Prometheus Operator) - з каталогу datreeio/CRDs-catalog
+          ./kubeconform -strict -summary \
+            -schema-location default \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            rendered-prod.yaml
+
+  monitoring:
+    name: monitoring (rules + dashboard)
+    runs-on: ubuntu-latest
+    env:
+      PROMETHEUS_IMAGE: prom/prometheus:v3.5.0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prometheus rules (promtool)
+        run: |
+          yq '.spec' deploy/monitoring/rules/taxilive-slo.yaml > rules.yml
+          docker run --rm -v "$PWD:/w" --entrypoint promtool "$PROMETHEUS_IMAGE" check rules /w/rules.yml
+      - name: Grafana dashboard is valid JSON
+        run: yq '.data["taxilive-overview.json"]' deploy/monitoring/dashboards/taxilive-overview.yaml | jq -e '.panels | length'
+
+  ansible:
+    name: ansible (syntax check)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: deploy/ansible
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Ansible and kubernetes.core
+        run: |
+          pip install 'ansible-core>=2.16,<2.17' kubernetes
+          ansible-galaxy collection install 'kubernetes.core:>=2.4.0,<3.0.0'
+      - name: Syntax check of platform.yml
+        run: ansible-playbook -i inventory.ini platform.yml --syntax-check
 
   terraform:
     name: terraform (fmt + validate)
@@ -295,7 +338,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [secrets-scan, python, frontend, helm, terraform, images, compose]
+    needs: [secrets-scan, python, frontend, helm, terraform, monitoring, ansible, images, compose]
     runs-on: ubuntu-latest
     steps:
       - name: All required jobs passed

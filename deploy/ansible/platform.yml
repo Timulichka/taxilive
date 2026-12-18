@@ -1,0 +1,139 @@
+---
+# Етап 5 TaxiLive: платформа спостережуваності та прогресивного розгортання в кластері.
+#   kube-prometheus-stack - Prometheus, Alertmanager, Grafana (метрики, сповіщення, дашборди)
+#   Loki + Grafana Alloy  - журнали Pod просторів taxilive-*
+#   Jaeger                - трейси OpenTelemetry
+#   Argo Rollouts         - canary-розгортання production з аналізом метрик
+#   дашборд TaxiLive, правила SLO і сповіщень (PrometheusRule)
+# Порядок запуску:
+#   ansible-playbook -i inventory.ini platform.yml --syntax-check
+#   ansible-playbook -i inventory.ini platform.yml --check
+#   ansible-playbook -i inventory.ini platform.yml
+# Доступ до кластера: змінна KUBECONFIG на керуючому вузлі (файл у Git не зберігається).
+- name: TaxiLive observability and progressive delivery platform
+  hosts: k8s
+  gather_facts: false
+  vars:
+    mon: "{{ playbook_dir }}/../monitoring"
+
+  tasks:
+    - name: Cluster is reachable
+      kubernetes.core.k8s_cluster_info:
+      register: cluster
+      check_mode: false
+
+    - name: Show Kubernetes version
+      ansible.builtin.debug:
+        msg: "Kubernetes {{ cluster.version.server.kubernetes.gitVersion }}"
+
+    - name: Helm repositories
+      kubernetes.core.helm_repository:
+        name: "{{ item.name }}"
+        repo_url: "{{ item.url }}"
+      loop: "{{ helm_repositories }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Namespaces
+      kubernetes.core.k8s:
+        api_version: v1
+        kind: Namespace
+        name: "{{ item }}"
+        state: present
+      loop:
+        - "{{ monitoring_namespace }}"
+        - "{{ rollouts_namespace }}"
+
+    - name: Find Grafana admin Secret
+      kubernetes.core.k8s_info:
+        kind: Secret
+        namespace: "{{ monitoring_namespace }}"
+        name: grafana-admin
+      register: grafana_admin
+      check_mode: false
+
+    - name: Grafana admin Secret with a random password (created once, never printed)
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: grafana-admin
+            namespace: "{{ monitoring_namespace }}"
+          type: Opaque
+          stringData:
+            admin-user: admin
+            admin-password: "{{ lookup('ansible.builtin.password', '/dev/null', length=24, chars=['ascii_letters', 'digits']) }}"
+      when: grafana_admin.resources | length == 0
+      no_log: true
+
+    - name: kube-prometheus-stack (Prometheus, Alertmanager, Grafana)
+      kubernetes.core.helm:
+        name: kube-prometheus-stack
+        chart_ref: "{{ charts.kube_prometheus_stack.ref }}"
+        chart_version: "{{ charts.kube_prometheus_stack.version }}"
+        release_namespace: "{{ monitoring_namespace }}"
+        release_values: "{{ lookup('ansible.builtin.file', mon + '/values/kube-prometheus-stack.yaml') | from_yaml }}"
+        wait: true
+        wait_timeout: 1200s
+
+    - name: Loki (logs)
+      kubernetes.core.helm:
+        name: loki
+        chart_ref: "{{ charts.loki.ref }}"
+        chart_version: "{{ charts.loki.version }}"
+        release_namespace: "{{ monitoring_namespace }}"
+        release_values: "{{ lookup('ansible.builtin.file', mon + '/values/loki.yaml') | from_yaml }}"
+        wait: true
+        wait_timeout: 600s
+      when: logs_enabled | bool
+
+    - name: Grafana Alloy (log collector)
+      kubernetes.core.helm:
+        name: alloy
+        chart_ref: "{{ charts.alloy.ref }}"
+        chart_version: "{{ charts.alloy.version }}"
+        release_namespace: "{{ monitoring_namespace }}"
+        release_values: "{{ lookup('ansible.builtin.file', mon + '/values/alloy.yaml') | from_yaml }}"
+        wait: true
+        wait_timeout: 600s
+      when: logs_enabled | bool
+
+    - name: Jaeger (traces)
+      kubernetes.core.k8s:
+        state: present
+        src: "{{ mon }}/jaeger.yaml"
+        wait: true
+        wait_timeout: 300
+      when: tracing_enabled | bool
+
+    - name: Argo Rollouts (canary controller and dashboard)
+      kubernetes.core.helm:
+        name: argo-rollouts
+        chart_ref: "{{ charts.argo_rollouts.ref }}"
+        chart_version: "{{ charts.argo_rollouts.version }}"
+        release_namespace: "{{ rollouts_namespace }}"
+        release_values: "{{ lookup('ansible.builtin.file', mon + '/values/argo-rollouts.yaml') | from_yaml }}"
+        wait: true
+        wait_timeout: 600s
+
+    - name: Grafana dashboard TaxiLive
+      kubernetes.core.k8s:
+        state: present
+        src: "{{ mon }}/dashboards/taxilive-overview.yaml"
+
+    - name: SLO recording rules and alerts (PrometheusRule)
+      kubernetes.core.k8s:
+        state: present
+        src: "{{ mon }}/rules/taxilive-slo.yaml"
+
+    - name: Releases in the cluster
+      ansible.builtin.command: helm list -A --short
+      register: releases
+      changed_when: false
+      check_mode: false
+
+    - name: Show releases
+      ansible.builtin.debug:
+        var: releases.stdout_lines

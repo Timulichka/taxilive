@@ -1,0 +1,95 @@
+# SLO TaxiLive (NFR-1, NFR-2 з ЛР1) і правила сповіщень Alertmanager (NFR-7: не пізніше 5 хв).
+#   Доступність: 99,9% запитів без помилки 5xx (бюджет помилок 0,1% за 30 днів).
+#   Затримка: 95% запитів REST API швидше 300 мс.
+# Сповіщення про витрату бюджету - за багатовіконною схемою burn rate (Google SRE Workbook).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: taxilive-slo
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/part-of: taxilive
+spec:
+  groups:
+    - name: taxilive-slo.recording
+      interval: 30s
+      rules:
+        - record: taxilive:http_requests:rate5m
+          expr: sum by (namespace, service) (rate(http_requests_total[5m]))
+        - record: taxilive:http_error_ratio:rate5m
+          expr: |
+            sum by (namespace, service) (rate(http_requests_total{status=~"5.."}[5m]))
+            / sum by (namespace, service) (rate(http_requests_total[5m]))
+        - record: taxilive:http_error_ratio:rate30m
+          expr: |
+            sum by (namespace, service) (rate(http_requests_total{status=~"5.."}[30m]))
+            / sum by (namespace, service) (rate(http_requests_total[30m]))
+        - record: taxilive:http_error_ratio:rate1h
+          expr: |
+            sum by (namespace, service) (rate(http_requests_total{status=~"5.."}[1h]))
+            / sum by (namespace, service) (rate(http_requests_total[1h]))
+        - record: taxilive:http_error_ratio:rate6h
+          expr: |
+            sum by (namespace, service) (rate(http_requests_total{status=~"5.."}[6h]))
+            / sum by (namespace, service) (rate(http_requests_total[6h]))
+        - record: taxilive:http_latency_p95:rate5m
+          expr: |
+            histogram_quantile(0.95,
+              sum by (namespace, service, le) (rate(http_request_duration_seconds_bucket[5m])))
+        - record: taxilive:http_fast_ratio:rate5m
+          expr: |
+            sum by (namespace, service) (rate(http_request_duration_seconds_bucket{le="0.3"}[5m]))
+            / sum by (namespace, service) (rate(http_request_duration_seconds_count[5m]))
+        - record: taxilive:rides_created:rate5m
+          expr: sum by (namespace) (rate(taxilive_rides_created_total[5m]))
+
+    - name: taxilive-slo.alerts
+      rules:
+        - alert: TaxiLiveErrorBudgetFastBurn
+          expr: |
+            taxilive:http_error_ratio:rate1h > (14.4 * 0.001)
+            and taxilive:http_error_ratio:rate5m > (14.4 * 0.001)
+          for: 2m
+          labels: {severity: critical, slo: availability}
+          annotations:
+            summary: "{{ $labels.service }} ({{ $labels.namespace }}) швидко витрачає бюджет помилок"
+            description: "Частка 5xx за 1 год {{ $value | humanizePercentage }}; за такого темпу місячний бюджет 0,1% вичерпається за ~2 доби."
+            runbook_url: https://github.com/Timulichka/taxilive/blob/main/docs/runbooks/high-error-rate.md
+        - alert: TaxiLiveErrorBudgetSlowBurn
+          expr: |
+            taxilive:http_error_ratio:rate6h > (6 * 0.001)
+            and taxilive:http_error_ratio:rate30m > (6 * 0.001)
+          for: 15m
+          labels: {severity: warning, slo: availability}
+          annotations:
+            summary: "{{ $labels.service }} ({{ $labels.namespace }}) поступово витрачає бюджет помилок"
+            runbook_url: https://github.com/Timulichka/taxilive/blob/main/docs/runbooks/high-error-rate.md
+        - alert: TaxiLiveHighLatencyP95
+          expr: taxilive:http_latency_p95:rate5m > 0.3
+          for: 5m
+          labels: {severity: warning, slo: latency}
+          annotations:
+            summary: "p95 затримки {{ $labels.service }} ({{ $labels.namespace }}) понад 300 мс"
+            description: "Поточне p95: {{ $value | humanizeDuration }} (NFR-2)."
+            runbook_url: https://github.com/Timulichka/taxilive/blob/main/docs/runbooks/high-latency.md
+        - alert: TaxiLiveServiceDown
+          expr: up{namespace=~"taxilive-.*", service=~".+-service"} == 0
+          for: 2m
+          labels: {severity: critical}
+          annotations:
+            summary: "Prometheus не може зібрати метрики {{ $labels.pod }} ({{ $labels.namespace }})"
+            runbook_url: https://github.com/Timulichka/taxilive/blob/main/docs/runbooks/service-down.md
+        - alert: TaxiLivePodRestarting
+          expr: increase(kube_pod_container_status_restarts_total{namespace=~"taxilive-.*"}[15m]) > 2
+          labels: {severity: warning}
+          annotations:
+            summary: "Контейнер {{ $labels.container }} у {{ $labels.pod }} перезапускається"
+            runbook_url: https://github.com/Timulichka/taxilive/blob/main/docs/runbooks/service-down.md
+        # Бізнес-сповіщення: у production поїздки створюються постійно (синтетичне навантаження)
+        - alert: TaxiLiveNoRidesCreated
+          expr: sum by (namespace) (increase(taxilive_rides_created_total{namespace="taxilive-prod"}[15m])) == 0
+          for: 5m
+          labels: {severity: warning}
+          annotations:
+            summary: "У {{ $labels.namespace }} за 15 хв не створено жодної поїздки"
+            runbook_url: https://github.com/Timulichka/taxilive/blob/main/docs/runbooks/no-rides.md

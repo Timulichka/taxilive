@@ -32,3 +32,33 @@ module "rds" {
   backup_retention_days     = local.s.db_backup_days
   deletion_protection       = local.s.db_deletion_protect
 }
+
+# ---------- Етап 5: секрети, IRSA, доступ GitHub Actions через OIDC ----------
+
+module "secrets" {
+  source = "./modules/secrets"
+
+  name                 = local.name
+  recovery_window_days = local.s.secret_recovery_days
+}
+
+module "eso_irsa" {
+  source = "./modules/irsa"
+
+  name              = "${local.name}-external-secrets"
+  oidc_provider_arn = module.eks.oidc_provider_arn
+  oidc_provider_url = module.eks.oidc_provider_url
+  namespace         = "taxilive-${local.env}"
+  service_account   = "taxilive-eso"
+  secret_arn        = module.secrets.secret_arn
+  kms_key_arn       = module.secrets.kms_key_arn
+}
+
+module "github_oidc" {
+  source = "./modules/github-oidc"
+
+  name               = local.name
+  repository         = var.github_repository
+  github_environment = local.env == "prod" ? "production" : local.env
+  cluster_arn        = module.eks.cluster_arn
+}

@@ -21,6 +21,7 @@ from app.domain import (
     is_stale,
     validate_point,
 )
+from app.observability import setup_observability
 from app.readiness import setup_readiness
 
 # Ім'я Pod у Kubernetes (або контейнера в Docker): показує, яка репліка обробила запит
@@ -60,6 +61,13 @@ def create_app(
     setup_readiness(app)
     app.state.clock = clock or (lambda: datetime.now(UTC))
     app.state.backend = backend or backend_from_env()
+    # Бізнес-метрики (етап 5)
+    metrics = setup_observability(app, "location-service")
+    updates_total = metrics.counter("taxilive_location_updates_total", "Прийняті координати водіїв")
+    eta_total = metrics.counter("taxilive_eta_requests_total", "Розраховані ETA")
+    tracking = metrics.gauge(
+        "taxilive_tracking_connections", "Активні WebSocket-підключення трекінгу"
+    )
 
     @app.middleware("http")
     async def served_by(request: Request, call_next):
@@ -96,6 +104,7 @@ def create_app(
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
         except TooFrequentUpdateError as exc:
             raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, str(exc)) from exc
+        updates_total.inc()
         return to_out(update, now)
 
     @app.get("/drivers/{driver_id}/location", response_model=LocationOut)
@@ -110,6 +119,7 @@ def create_app(
     ) -> EtaOut:
         update = await last_or_404(driver_id)
         distance = haversine_km(update.point, validate_point(lat, lon))
+        eta_total.inc()
         return EtaOut(
             driver_id=driver_id, distance_km=round(distance, 2), eta_min=eta_minutes(distance)
         )
@@ -134,6 +144,7 @@ def create_app(
                 await websocket.send_json(payload)
 
         await websocket.accept()
+        tracking.inc()
         async with backend.subscribe(driver_id) as updates:
 
             async def push() -> None:
@@ -151,6 +162,7 @@ def create_app(
             except WebSocketDisconnect:
                 pass
             finally:
+                tracking.dec()
                 pusher.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await pusher

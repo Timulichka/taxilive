@@ -17,6 +17,7 @@ from app.domain import (
     Point,
     find_candidates,
 )
+from app.observability import setup_observability
 from app.readiness import setup_readiness
 
 
@@ -66,6 +67,16 @@ def create_app(clock: Callable[[], datetime] | None = None) -> FastAPI:
     app.state.clock = clock or (lambda: datetime.now(UTC))
     app.state.drivers: dict[int, Driver] = {}
     app.state.sessions: dict[int, DispatchSession] = {}
+    # Бізнес-метрики (етап 5)
+    metrics = setup_observability(app, "dispatch-service")
+    dispatches = metrics.counter(
+        "taxilive_dispatch_requests_total", "Запущені підбори водія", ("found",)
+    )
+    answers = metrics.counter("taxilive_dispatch_answers_total", "Відповіді водіїв", ("result",))
+    drivers_free = metrics.gauge("taxilive_drivers_available", "Вільні водії")
+
+    def count_free(request: Request) -> None:
+        drivers_free.set(sum(1 for d in request.app.state.drivers.values() if d.available))
 
     def get_session(request: Request, ride_id: int) -> DispatchSession:
         session = request.app.state.sessions.get(ride_id)
@@ -83,6 +94,7 @@ def create_app(clock: Callable[[], datetime] | None = None) -> FastAPI:
         request.app.state.drivers[driver_id] = Driver(
             driver_id, Point(body.lat, body.lon), body.available
         )
+        count_free(request)
 
     @app.post("/dispatch", response_model=DispatchOut, status_code=201)
     def start_dispatch(body: DispatchRequest, request: Request) -> DispatchOut:
@@ -90,6 +102,7 @@ def create_app(clock: Callable[[], datetime] | None = None) -> FastAPI:
         candidates = find_candidates(drivers, Point(body.lat, body.lon), SEARCH_RADIUS_KM)
         session = DispatchSession(body.ride_id, candidates, request.app.state.clock())
         request.app.state.sessions[body.ride_id] = session
+        dispatches.labels("yes" if candidates else "no").inc()
         return to_out(session)
 
     @app.get("/dispatch/{ride_id}", response_model=DispatchOut)
@@ -103,6 +116,7 @@ def create_app(clock: Callable[[], datetime] | None = None) -> FastAPI:
             session.decline(body.driver_id, request.app.state.clock())
         except DispatchError as exc:
             raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+        answers.labels("declined").inc()
         return to_out(session)
 
     @app.post("/dispatch/{ride_id}/accept", response_model=DispatchOut)
@@ -115,6 +129,8 @@ def create_app(clock: Callable[[], datetime] | None = None) -> FastAPI:
         driver = request.app.state.drivers.get(body.driver_id)
         if driver is not None:
             driver.available = False
+        answers.labels("accepted").inc()
+        count_free(request)
         return to_out(session)
 
     return app

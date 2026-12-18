@@ -1,4 +1,6 @@
-{{- /* Python-сервіси: ConfigMap + Deployment + Service для кожного елемента .Values.services */ -}}
+{{- /* Python-сервіси: ConfigMap + Deployment (або Rollout Argo Rollouts, етап 5) + Service для кожного елемента .Values.services */ -}}
+{{- $obs := .Values.observability }}
+{{- $rollout := .Values.rollout }}
 {{- range $name, $svc := .Values.services }}
 {{- $ctx := dict "root" $ "name" $name }}
 ---
@@ -13,9 +15,20 @@ data:
   {{- range $key, $value := $svc.env }}
   {{ $key }}: {{ $value | quote }}
   {{- end }}
+  {{- with $obs.otlpEndpoint }}
+  # Трейси OpenTelemetry (OTLP/HTTP), частина запитів за trace id
+  OTEL_EXPORTER_OTLP_ENDPOINT: {{ . | quote }}
+  OTEL_TRACES_SAMPLER: parentbased_traceidratio
+  OTEL_TRACES_SAMPLER_ARG: {{ $obs.traceSampleRatio | quote }}
+  {{- end }}
 ---
+{{- if $rollout.enabled }}
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+{{- else }}
 apiVersion: apps/v1
 kind: Deployment
+{{- end }}
 metadata:
   name: {{ $name }}
   labels:
@@ -28,9 +41,29 @@ spec:
   {{- end }}
   revisionHistoryLimit: 5
   strategy:
+    {{- if $rollout.enabled }}
+    # Canary: частина Pod з новою версією, аналіз метрик Prometheus, далі 100% або відкат
+    canary:
+      maxSurge: 1
+      maxUnavailable: 0
+      steps:
+        - setWeight: {{ $rollout.canaryWeight }}
+        - pause: {duration: {{ $rollout.pause }}}
+        - analysis:
+            templates:
+              - templateName: taxilive-canary
+            args:
+              - name: service
+                value: {{ $name }}
+              - name: canary-hash
+                valueFrom:
+                  podTemplateHashValue: Latest
+        - setWeight: 100
+    {{- else }}
     type: RollingUpdate
     rollingUpdate:
       {{- toYaml $.Values.rollingUpdate | nindent 6 }}
+    {{- end }}
   selector:
     matchLabels:
       {{- include "taxilive.selectorLabels" $ctx | nindent 6 }}
@@ -41,7 +74,7 @@ spec:
         app.kubernetes.io/component: backend
       annotations:
         # Зміна ConfigMap змінює хеш і запускає поетапне оновлення Pod
-        checksum/config: {{ toJson $svc.env | sha256sum | trunc 16 }}
+        checksum/config: {{ list $svc.env $obs | toJson | sha256sum | trunc 16 }}
     spec:
       enableServiceLinks: false
       automountServiceAccountToken: false
@@ -105,6 +138,7 @@ metadata:
   labels:
     {{- include "taxilive.labels" $ | nindent 4 }}
     {{- include "taxilive.selectorLabels" $ctx | nindent 4 }}
+    app.kubernetes.io/component: backend
 spec:
   type: ClusterIP
   selector:

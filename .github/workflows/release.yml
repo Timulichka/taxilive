@@ -1,0 +1,121 @@
+name: Release
+
+# Реліз у production: тег vX.Y.Z на коміті з main -> ті самі образи отримують тег версії ->
+# ручне затвердження в GitHub Environment production -> версія в taxilive-gitops (envs/prod) ->
+# Argo CD + Argo Rollouts (canary з аналізом метрик) -> GitHub Release.
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-production
+  cancel-in-progress: false
+
+env:
+  VERSION: ${{ github.ref_name }}
+  SHA: ${{ github.sha }}
+
+jobs:
+  promote-images:
+    name: promote images
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Tag points to a commit of main
+        run: git merge-base --is-ancestor "$SHA" origin/main
+
+      - name: Same images that passed CI get the version tag (no rebuild)
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for c in user-service ride-service dispatch-service location-service frontend; do
+            img="ghcr.io/timulichka/taxilive-$c"
+            docker buildx imagetools create -t "$img:$VERSION" "$img:$SHA"
+            echo "$img:$VERSION -> $(docker buildx imagetools inspect "$img:$VERSION" --format '{{json .Manifest.Digest}}')"
+          done
+
+  deploy-production:
+    name: deploy production (canary)
+    needs: promote-images
+    runs-on: ubuntu-latest
+    # Ручне затвердження: обов'язковий рецензент у налаштуваннях Environment production
+    environment:
+      name: production
+      url: https://github.com/Timulichka/taxilive-gitops/blob/main/envs/prod/values.yaml
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # Доступ до AWS без статичних ключів (OIDC); у навчальному проєкті обліковий запис AWS
+      # не підключено, тому крок пропускається, поки не задано змінну AWS_PROD_ROLE_ARN
+      - name: AWS credentials through OIDC
+        if: vars.AWS_PROD_ROLE_ARN != ''
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_PROD_ROLE_ARN }}
+          aws-region: eu-central-1
+
+      - name: Checkout taxilive-gitops (deploy key with write access)
+        uses: actions/checkout@v4
+        with:
+          repository: Timulichka/taxilive-gitops
+          ssh-key: ${{ secrets.GITOPS_DEPLOY_KEY }}
+          path: gitops
+
+      - name: Set version for production
+        working-directory: gitops
+        run: |
+          yq -i '.image.tag = strenv(VERSION)' envs/prod/values.yaml
+          git --no-pager diff
+
+      - name: Commit and push
+        working-directory: gitops
+        run: |
+          if git diff --quiet; then
+            echo "::notice::$VERSION is already set for production"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "prod: taxilive $VERSION" -m "Release: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${VERSION}"
+          for _ in 1 2 3; do
+            git push && exit 0
+            git pull --rebase
+          done
+          exit 1
+
+      - name: Next steps
+        run: |
+          {
+            echo "### $VERSION is set for production"
+            echo "Argo CD syncs taxilive-prod, Argo Rollouts runs the canary with metric analysis."
+            echo "Rollback: docs/runbooks/rollback.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  github-release:
+    name: GitHub Release
+    needs: deploy-production
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          notes="docs/releases/$VERSION.md"
+          if [ ! -f "$notes" ]; then notes=/dev/null; fi
+          gh release view "$VERSION" >/dev/null 2>&1 \
+            || gh release create "$VERSION" --verify-tag --title "TaxiLive $VERSION" --notes-file "$notes"

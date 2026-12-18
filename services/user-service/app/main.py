@@ -28,6 +28,7 @@ from app.domain import (
     has_permission,
     normalize_phone,
 )
+from app.observability import setup_observability
 from app.readiness import setup_readiness
 
 
@@ -78,6 +79,10 @@ def create_app(clock: Callable[[], datetime] | None = None) -> FastAPI:
     app.state.sms = InMemorySmsSender()
     # Секрет підпису береться лише зі змінної оточення; без неї генерується тимчасовий
     app.state.jwt_secret = os.environ.get("JWT_SECRET") or secrets.token_urlsafe(32)
+    # Бізнес-метрики (етап 5)
+    metrics = setup_observability(app, "user-service")
+    codes_sent = metrics.counter("taxilive_auth_codes_sent_total", "Надіслані SMS-коди")
+    logins = metrics.counter("taxilive_logins_total", "Успішні входи", ("role",))
 
     @app.get("/health")
     def health() -> dict[str, str]:
@@ -94,6 +99,7 @@ def create_app(clock: Callable[[], datetime] | None = None) -> FastAPI:
         except ResendTooSoonError as exc:
             raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, str(exc)) from exc
         state.sms.send(phone, f"TaxiLive: ваш код {code}")
+        codes_sent.inc()
         return CodeRequested(phone=phone, expires_in=int(CODE_TTL.total_seconds()))
 
     @app.post("/auth/verify", response_model=TokenResponse)
@@ -110,6 +116,7 @@ def create_app(clock: Callable[[], datetime] | None = None) -> FastAPI:
             raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, str(exc)) from exc
         user = state.users.get_or_create(phone, body.role)
         token = create_access_token(user, state.jwt_secret, state.clock())
+        logins.labels(str(user.role)).inc()
         return TokenResponse(access_token=token, role=user.role)
 
     @app.get("/users/me", response_model=UserOut)

@@ -1,0 +1,89 @@
+{{- /* Синтетичне навантаження: типовий сценарій поїздки по колу (дані для дашборду і аналізу canary) */ -}}
+{{- if .Values.synthetic.enabled }}
+{{- $ctx := dict "root" $ "name" "synthetic-load" }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: synthetic-load
+  labels:
+    {{- include "taxilive.labels" . | nindent 4 }}
+data:
+  load.sh: |
+    #!/bin/sh
+    # Сценарій: водій вільний і надсилає координати, пасажир розраховує ETA і замовляє поїздку,
+    # підбір водія (іноді з відмовою), поїздка до завершення, оцінка, запит SMS-коду.
+    # Сервіси зберігають стан у пам'яті Pod, тож 404/409 між різними репліками - очікувані.
+    J='Content-Type: application/json'
+    i=0
+    while true; do
+      i=$((i + 1)); p=$((i % 400 + 1)); d=$((i % 40 + 1))
+      curl -s -o /dev/null -X PUT -H "$J" -d '{"lat": 50.45, "lon": 30.52, "available": true}' "http://dispatch-service:8000/drivers/$d/availability"
+      curl -s -o /dev/null -X POST -H "$J" -d '{"lat": 50.45, "lon": 30.52}' "http://location-service:8000/drivers/$d/location"
+      curl -s -o /dev/null "http://location-service:8000/eta?driver_id=$d&lat=50.40&lon=30.45"
+      ride=$(curl -s -X POST -H "$J" -d "{\"passenger_id\": $p, \"pickup\": {\"lat\": 50.45, \"lon\": 30.52}, \"dropoff\": {\"lat\": 50.40, \"lon\": 30.45}}" http://ride-service:8000/rides | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
+      if [ -n "$ride" ]; then
+        offer=$(curl -s -X POST -H "$J" -d "{\"ride_id\": $ride, \"lat\": 50.45, \"lon\": 30.52}" http://dispatch-service:8000/dispatch | sed -n 's/.*"offered_to":{"driver_id":\([0-9]*\).*/\1/p')
+        if [ -n "$offer" ] && [ $((i % 5)) -eq 0 ]; then
+          offer=$(curl -s -X POST -H "$J" -d "{\"driver_id\": $offer}" "http://dispatch-service:8000/dispatch/$ride/decline" | sed -n 's/.*"offered_to":{"driver_id":\([0-9]*\).*/\1/p')
+        fi
+        if [ -n "$offer" ]; then
+          curl -s -o /dev/null -X POST -H "$J" -d "{\"driver_id\": $offer}" "http://dispatch-service:8000/dispatch/$ride/accept"
+          curl -s -o /dev/null -X POST -H "$J" -d "{\"status\": \"assigned\", \"driver_id\": $offer}" "http://ride-service:8000/rides/$ride/status"
+          for s in driver_arrived in_progress completed; do
+            curl -s -o /dev/null -X POST -H "$J" -d "{\"status\": \"$s\"}" "http://ride-service:8000/rides/$ride/status"
+          done
+          curl -s -o /dev/null -X POST -H "$J" -d "{\"by\": \"passenger\", \"score\": $((i % 2 + 4))}" "http://ride-service:8000/rides/$ride/rating"
+        else
+          curl -s -o /dev/null -X POST -H "$J" -d '{"status": "cancelled"}' "http://ride-service:8000/rides/$ride/status"
+        fi
+      fi
+      curl -s -o /dev/null -X POST -H "$J" -d "{\"phone\": \"+380500$(printf '%06d' $p)\"}" http://user-service:8000/auth/request-code
+      curl -s -o /dev/null http://user-service:8000/users/me
+      sleep {{ .Values.synthetic.intervalSeconds }}
+    done
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: synthetic-load
+  labels:
+    {{- include "taxilive.labels" . | nindent 4 }}
+    {{- include "taxilive.selectorLabels" $ctx | nindent 4 }}
+    app.kubernetes.io/component: synthetic
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "taxilive.selectorLabels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "taxilive.selectorLabels" $ctx | nindent 8 }}
+        app.kubernetes.io/component: synthetic
+      annotations:
+        checksum/script: {{ .Values.synthetic | toJson | sha256sum | trunc 16 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: load
+          image: {{ .Values.synthetic.image }}
+          command: ["/bin/sh", "/scripts/load.sh"]
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 200m, memory: 32Mi}
+          securityContext:
+            {{- include "taxilive.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+      volumes:
+        - name: scripts
+          configMap:
+            name: synthetic-load
+{{- end }}

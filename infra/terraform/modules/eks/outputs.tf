@@ -18,3 +18,12 @@ output "oidc_provider_arn" {
 output "node_role_arn" {
   value = aws_iam_role.node.arn
 }
+
+output "cluster_arn" {
+  value = aws_eks_cluster.this.arn
+}
+
+output "oidc_provider_url" {
+  description = "Адреса видавця OIDC без https:// (для умов довіри IRSA)"
+  value       = replace(aws_iam_openid_connect_provider.this.url, "https://", "")
+}
