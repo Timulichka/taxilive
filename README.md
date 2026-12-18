@@ -3,8 +3,9 @@
 [![CI](https://github.com/Timulichka/taxilive/actions/workflows/ci.yml/badge.svg)](https://github.com/Timulichka/taxilive/actions/workflows/ci.yml)
 
 Сервіс замовлення таксі з відстеженням поїздки в реальному часі.
-Навчальний проєкт курсу «Основи DevOps» (варіант 10). Поточний стан - **етап 3**:
-розгортання в Kubernetes (Helm-чарт), автомасштабування, GitOps-доставка через Argo CD.
+Навчальний проєкт курсу «Основи DevOps» (варіант 10). Поточний стан - **етап 4**:
+інфраструктура AWS як код (Terraform), секрети з Vault через External Secrets Operator,
+автоматизовані API-, E2E- і навантажувальні тести.
 
 ## Структура
 
@@ -17,6 +18,8 @@ services/
   location-service/   GPS-координати, ETA, WebSocket-трекінг (FR-5, FR-6)
 frontend/             React + TypeScript (Vite), Vitest; Dockerfile і nginx.conf (шлюз /api/*)
 deploy/helm/taxilive/ Helm-чарт для Kubernetes (files/init.sql - ініціалізація БД, і для compose)
+infra/terraform/      Terraform: модулі vpc, eks, rds; середовища dev/staging/prod (workspaces)
+tests/                API- і E2E-тести стенду (pytest + httpx), навантаження k6
 docker-compose.yml    локальне середовище: сервіси, PostgreSQL/PostGIS, Redis, Kafka
 docs/
   technical-spec.md   ТЗ
@@ -78,8 +81,9 @@ npm run dev
 
 `.github/workflows/ci.yml`: gitleaks → matrix по сервісах (reusable `python-service.yml`: ruff,
 pytest + coverage ≥ 70 %, перевірка OpenAPI) → фронтенд (ESLint, tsc, Vitest, build) →
-SonarCloud (лише за наявності `SONAR_TOKEN`) → Helm-чарт (`helm lint`, kubeconform) → образи (build,
-Trivy, push у GHCR з гілки `main`) і smoke-тест `docker compose` → підсумкова перевірка `ci-ok`.
+SonarCloud (лише за наявності `SONAR_TOKEN`) → Helm-чарт (`helm lint`, kubeconform) → Terraform
+(`fmt -check`, `validate`) → образи (build, Trivy, push у GHCR з гілки `main`) і `docker compose`
+(smoke-тест, API- і E2E-тести з `tests/`) → підсумкова перевірка `ci-ok`.
 Після злиття в `main` завдання `deploy-dev` оновлює тег образів у `taxilive-gitops`.
 
 ## Статус
@@ -87,3 +91,5 @@ Trivy, push у GHCR з гілки `main`) і smoke-тест `docker compose` →
 Етап 1 плану (ЛР1) виконано: репозиторій, MVP сервісів, CI з покриттям не менше 70 %.
 Етап 2 виконано: Docker-образи сервісів і фронтенду, Docker Compose, сканування Trivy і GHCR.
 Етап 3 виконано: Helm-чарт, HPA, Ingress з TLS, Redis Pub/Sub у location-service, Argo CD (GitOps).
+Етап 4 виконано: Terraform-модулі AWS (VPC, EKS, RDS) з робочими просторами dev/staging/prod,
+External Secrets Operator + Vault для секретів dev, API-, E2E- і k6-тести, перевірка Terraform у CI.
