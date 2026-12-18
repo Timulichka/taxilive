@@ -1,0 +1,25 @@
+{{- /* ServiceMonitor для kube-prometheus-stack: Prometheus збирає /metrics усіх Python-сервісів */ -}}
+{{- if .Values.observability.serviceMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: taxilive-services
+  labels:
+    {{- include "taxilive.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/part-of: taxilive
+      app.kubernetes.io/component: backend
+  namespaceSelector:
+    matchNames: [{{ .Release.Namespace }}]
+  # Хеш шаблону Pod від Argo Rollouts: аналіз canary бере метрики лише нових Pod
+  podTargetLabels:
+    - rollouts-pod-template-hash
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: {{ .Values.observability.serviceMonitor.interval }}
+      # мітка service у метриках сервісу збігається з назвою Service
+      honorLabels: true
+{{- end }}

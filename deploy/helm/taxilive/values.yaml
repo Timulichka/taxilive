@@ -119,3 +119,34 @@ infra:
     resources:
       requests: {cpu: 100m, memory: 512Mi}
       limits: {cpu: "1", memory: 1Gi}
+
+# ---------- Етап 5: спостережуваність і прогресивне розгортання ----------
+observability:
+  # ServiceMonitor для kube-prometheus-stack (CRD monitoring.coreos.com мають бути в кластері)
+  serviceMonitor:
+    enabled: false
+    interval: 15s
+  # Колектор трейсів OpenTelemetry (OTLP/HTTP), наприклад http://jaeger.monitoring.svc:4318;
+  # порожньо - трейсинг вимкнено
+  otlpEndpoint: ""
+  # Частка запитів, трейси яких зберігаються
+  traceSampleRatio: "0.2"
+
+# Argo Rollouts: canary замість Deployment для Python-сервісів (production)
+rollout:
+  enabled: false
+  canaryWeight: 50
+  pause: 60s
+  analysis:
+    prometheusAddress: http://kps-prometheus.monitoring.svc:9090
+    interval: 30s
+    count: 4
+    # не менше 99% відповідей без 5xx і p95 не більше 300 мс (NFR-1, NFR-2)
+    successRate: 0.99
+    latencyP95: 0.3
+
+# Синтетичне навантаження всередині простору імен (дашборд, аналіз canary)
+synthetic:
+  enabled: false
+  image: curlimages/curl:8.11.1
+  intervalSeconds: 1

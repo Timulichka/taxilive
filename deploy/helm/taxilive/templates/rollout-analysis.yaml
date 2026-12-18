@@ -1,0 +1,41 @@
+{{- /* AnalysisTemplate для canary-кроку Argo Rollouts: метрики нових Pod із Prometheus */ -}}
+{{- if .Values.rollout.enabled }}
+{{- $a := .Values.rollout.analysis }}
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: taxilive-canary
+  labels:
+    {{- include "taxilive.labels" . | nindent 4 }}
+spec:
+  args:
+    - name: service
+    - name: canary-hash
+    - name: namespace
+      value: {{ .Release.Namespace }}
+  metrics:
+    # Частка відповідей без 5xx у canary-Pod (SLO доступності, NFR-1)
+    - name: success-rate
+      interval: {{ $a.interval }}
+      count: {{ $a.count }}
+      failureLimit: 1
+      successCondition: result[0] >= {{ $a.successRate }}
+      provider:
+        prometheus:
+          address: {{ $a.prometheusAddress }}
+          query: |
+            sum(rate(http_requests_total{namespace="{{ "{{args.namespace}}" }}",service="{{ "{{args.service}}" }}",rollouts_pod_template_hash="{{ "{{args.canary-hash}}" }}",status!~"5.."}[1m]))
+            /
+            sum(rate(http_requests_total{namespace="{{ "{{args.namespace}}" }}",service="{{ "{{args.service}}" }}",rollouts_pod_template_hash="{{ "{{args.canary-hash}}" }}"}[1m]))
+    # p95 затримки canary-Pod (SLO затримки, NFR-2)
+    - name: latency-p95
+      interval: {{ $a.interval }}
+      count: {{ $a.count }}
+      failureLimit: 1
+      successCondition: result[0] <= {{ $a.latencyP95 }}
+      provider:
+        prometheus:
+          address: {{ $a.prometheusAddress }}
+          query: |
+            histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{namespace="{{ "{{args.namespace}}" }}",service="{{ "{{args.service}}" }}",rollouts_pod_template_hash="{{ "{{args.canary-hash}}" }}"}[1m])))
+{{- end }}

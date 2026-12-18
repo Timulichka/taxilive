@@ -1,0 +1,9 @@
+# Argo Rollouts: контролер canary-розгортань і вебінтерфейс (kubectl port-forward на 3100).
+dashboard:
+  enabled: true
+  readonly: true
+controller:
+  replicas: 1
+  resources:
+    requests: {cpu: 20m, memory: 64Mi}
+    limits: {memory: 256Mi}

@@ -14,8 +14,13 @@ metadata:
     {{- include "taxilive.labels" $ | nindent 4 }}
 spec:
   scaleTargetRef:
+    {{- if and $.Values.rollout.enabled (ne $name "frontend") }}
+    apiVersion: argoproj.io/v1alpha1
+    kind: Rollout
+    {{- else }}
     apiVersion: apps/v1
     kind: Deployment
+    {{- end }}
     name: {{ $name }}
   minReplicas: {{ $c.autoscaling.minReplicas }}
   maxReplicas: {{ $c.autoscaling.maxReplicas }}

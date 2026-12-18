@@ -19,6 +19,7 @@ from app.domain import (
     rate,
     transition,
 )
+from app.observability import setup_observability
 from app.readiness import setup_readiness
 
 
@@ -79,6 +80,14 @@ def create_app(clock: Callable[[], datetime] | None = None) -> FastAPI:
     setup_readiness(app)
     app.state.clock = clock or (lambda: datetime.now(UTC))
     app.state.rides = RideRepository()
+    # Бізнес-метрики (етап 5): дашборд Grafana "TaxiLive" і SLO беруть їх з /metrics
+    metrics = setup_observability(app, "ride-service")
+    rides_created = metrics.counter("taxilive_rides_created_total", "Створені поїздки")
+    status_changes = metrics.counter(
+        "taxilive_ride_status_changes_total", "Зміни статусу поїздки", ("status",)
+    )
+    rides_active = metrics.gauge("taxilive_rides_active", "Активні поїздки")
+    ratings = metrics.counter("taxilive_ride_ratings_total", "Оцінки поїздок", ("by", "score"))
 
     def get_ride(request: Request, ride_id: int) -> Ride:
         ride = request.app.state.rides.get(ride_id)
@@ -101,6 +110,8 @@ def create_app(clock: Callable[[], datetime] | None = None) -> FastAPI:
             Point(body.dropoff.lat, body.dropoff.lon),
             request.app.state.clock(),
         )
+        rides_created.inc()
+        rides_active.set(len(repo.active()))
         return to_out(ride)
 
     @app.get("/rides", response_model=list[RideOut])
@@ -120,6 +131,8 @@ def create_app(clock: Callable[[], datetime] | None = None) -> FastAPI:
             transition(ride, body.status, request.app.state.clock(), body.driver_id)
         except InvalidTransitionError as exc:
             raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+        status_changes.labels(ride.status.value).inc()
+        rides_active.set(len(request.app.state.rides.active()))
         return to_out(ride)
 
     @app.post("/rides/{ride_id}/rating", response_model=RideOut)
@@ -129,6 +142,7 @@ def create_app(clock: Callable[[], datetime] | None = None) -> FastAPI:
             rate(ride, body.by, body.score)
         except RatingError as exc:
             raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+        ratings.labels(body.by, str(body.score)).inc()
         return to_out(ride)
 
     return app

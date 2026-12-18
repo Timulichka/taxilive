@@ -1,0 +1,14 @@
+# Значення для перевірки чарту в CI в конфігурації production (Rollout, ServiceMonitor,
+# синтетичне навантаження); фактичні значення prod - у репозиторії taxilive-gitops.
+image:
+  tag: v1.0.0
+infra:
+  enabled: false
+observability:
+  serviceMonitor:
+    enabled: true
+  otlpEndpoint: http://jaeger.monitoring.svc:4318
+rollout:
+  enabled: true
+synthetic:
+  enabled: true

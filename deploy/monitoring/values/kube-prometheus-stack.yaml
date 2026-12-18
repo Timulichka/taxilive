@@ -1,0 +1,140 @@
+# kube-prometheus-stack для локального кластера (етап 5): короткий термін зберігання,
+# малі ресурси, без компонентів площини керування, недоступних у minikube.
+# Розгортається плейбуком deploy/ansible/platform.yml (Ansible, kubernetes.core.helm).
+fullnameOverride: kps
+
+crds:
+  enabled: true
+
+# Метрики площини керування minikube не віддає назовні: інакше постійні TargetDown
+kubeEtcd: {enabled: false}
+kubeControllerManager: {enabled: false}
+kubeScheduler: {enabled: false}
+kubeProxy: {enabled: false}
+
+defaultRules:
+  create: true
+  rules:
+    etcd: false
+    kubeControllerManager: false
+    kubeSchedulerAlerting: false
+    kubeSchedulerRecording: false
+    kubeProxy: false
+
+prometheus:
+  prometheusSpec:
+    retention: 2d
+    retentionSize: 1GB
+    scrapeInterval: 15s
+    evaluationInterval: 15s
+    # ServiceMonitor і PrometheusRule з будь-якого простору імен (dev, prod, monitoring)
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    resources:
+      requests: {cpu: 100m, memory: 256Mi}
+      limits: {memory: 1Gi}
+
+alertmanager:
+  alertmanagerSpec:
+    retention: 24h
+    resources:
+      requests: {cpu: 10m, memory: 32Mi}
+      limits: {memory: 128Mi}
+  config:
+    global:
+      resolve_timeout: 5m
+    route:
+      group_by: [alertname, namespace, service]
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 4h
+      receiver: "null"
+      routes:
+        - receiver: "null"
+          matchers: ['alertname = "Watchdog"']
+        # Сповіщення TaxiLive: критичні одразу, попередження згруповано
+        - receiver: taxilive-oncall
+          matchers: ['namespace =~ "taxilive-.*"', 'severity = "critical"']
+          group_wait: 10s
+        - receiver: taxilive-team
+          matchers: ['namespace =~ "taxilive-.*"']
+    receivers:
+      - name: "null"
+      # У production тут telegram_configs (бот-токен з Secret через ESO, у Git його немає);
+      # у локальному кластері канали не налаштовано, сповіщення видно в UI Alertmanager.
+      - name: taxilive-oncall
+      - name: taxilive-team
+    inhibit_rules:
+      - source_matchers: ['severity = "critical"']
+        target_matchers: ['severity = "warning"']
+        equal: [namespace, service]
+
+grafana:
+  fullnameOverride: grafana
+  admin:
+    # Secret створює Ansible один раз (випадковий пароль, ніде не виводиться)
+    existingSecret: grafana-admin
+    userKey: admin-user
+    passwordKey: admin-password
+  grafana.ini:
+    users:
+      default_theme: dark
+    # Лише для локального кластера: перегляд дашбордів без входу (роль Viewer)
+    auth.anonymous:
+      enabled: true
+      org_role: Viewer
+  persistence:
+    enabled: false
+  resources:
+    requests: {cpu: 50m, memory: 192Mi}
+    limits: {memory: 512Mi}
+  # Grafana 13 під час першого старту виконує міграції сховища кілька хвилин:
+  # з типовими пробами (60 с) Kubernetes перезапускав контейнер до завершення старту
+  livenessProbe:
+    httpGet: {path: /healthz, port: grafana}
+    initialDelaySeconds: 240
+    timeoutSeconds: 30
+    failureThreshold: 10
+  readinessProbe:
+    httpGet: {path: /api/health, port: grafana}
+    timeoutSeconds: 5
+    periodSeconds: 10
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      searchNamespace: ALL
+      folderAnnotation: grafana_folder
+      provider:
+        foldersFromFilesStructure: true
+  additionalDataSources:
+    - name: Loki
+      type: loki
+      uid: loki
+      url: http://loki.monitoring.svc:3100
+      jsonData:
+        derivedFields:
+          - name: trace_id
+            matcherRegex: '"trace_id": "(\w+)"'
+            datasourceUid: jaeger
+            url: "$${__value.raw}"
+    - name: Jaeger
+      type: jaeger
+      uid: jaeger
+      url: http://jaeger.monitoring.svc:16686
+
+kube-state-metrics:
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 128Mi}
+
+prometheus-node-exporter:
+  resources:
+    requests: {cpu: 10m, memory: 16Mi}
+    limits: {memory: 64Mi}
+
+prometheusOperator:
+  resources:
+    requests: {cpu: 20m, memory: 64Mi}
+    limits: {memory: 256Mi}

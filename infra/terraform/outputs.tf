@@ -27,3 +27,18 @@ output "rds_master_user_secret_arn" {
   description = "Секрет AWS Secrets Manager з паролем PostgreSQL (джерело для ExternalSecret у prod)"
   value       = module.rds.master_user_secret_arn
 }
+
+output "app_secret_arn" {
+  description = "Секрет застосунку в AWS Secrets Manager (джерело ExternalSecret)"
+  value       = module.secrets.secret_arn
+}
+
+output "eso_role_arn" {
+  description = "Роль IRSA для ServiceAccount taxilive-eso"
+  value       = module.eso_irsa.role_arn
+}
+
+output "github_deploy_role_arn" {
+  description = "Роль для GitHub Actions (OIDC), змінна AWS_PROD_ROLE_ARN"
+  value       = module.github_oidc.role_arn
+}
