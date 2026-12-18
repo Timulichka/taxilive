@@ -116,3 +116,19 @@ minikube, а кластер Amazon EKS створюється одразу ко�
   завдання CI `deploy-dev` після публікації образів записує тег SHA, Argo CD синхронізує кластер.
 - CI: `helm lint` і перевірка відрендерених маніфестів kubeconform у кожному pull request.
 - Секрети (`POSTGRES_PASSWORD`, `JWT_SECRET`) зберігаються в Secret кластера, створеному поза Git.
+
+## 11. Що реалізовано на етапі 4
+
+- `infra/terraform`: модулі `vpc` (2-3 зони, публічні й приватні підмережі, NAT), `eks` (кластер,
+  керована група вузлів, OIDC для IRSA) і `rds` (PostgreSQL 16, пароль в AWS Secrets Manager);
+  середовища dev, staging і prod - робочі простори Terraform з різними параметрами, стан у S3
+  з lock-файлом. На цьому етапі лише `plan`: створення EKS і RDS платне, `apply` - після
+  погодження бюджету (див. `docs/adr/0007-iac-and-testing.md`).
+- Секрети: External Secrets Operator створює Secret `taxilive-secrets` із запису у HashiCorp Vault
+  (dev); маніфести в `taxilive-gitops`, рішення - `docs/adr/0006-secrets-external-secrets-vault.md`.
+  Це частина етапу 5 (Secrets Manager + External Secrets), виконана раніше; у prod сховищем
+  буде AWS Secrets Manager.
+- Тести стенду в `tests/`: API-тести кожного сервісу і наскрізний сценарій замовлення поїздки
+  (pytest + httpx), короткий прогін k6 з порогами (помилок < 1 %, p95 < 500 мс).
+- CI: перевірка Terraform (`fmt -check`, `validate`), API- і E2E-тести на стеку `docker compose`.
+- Не реалізовано на цьому етапі: модулі ElastiCache і MSK (Redis і Kafka поки в кластері).

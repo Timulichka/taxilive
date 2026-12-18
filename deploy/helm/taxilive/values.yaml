@@ -10,8 +10,9 @@ image:
   tag: latest
   pullPolicy: IfNotPresent
 
-# Secret із конфіденційними параметрами створюється поза Git (на етапі 5 - External Secrets
-# Operator з AWS Secrets Manager). Ключі: POSTGRES_PASSWORD, JWT_SECRET.
+# Secret із конфіденційними параметрами в Git не зберігається: його створює External Secrets
+# Operator (dev - HashiCorp Vault, prod - AWS Secrets Manager, ADR-0006).
+# Ключі: POSTGRES_PASSWORD, JWT_SECRET.
 existingSecret: taxilive-secrets
 
 # Спільні налаштування контейнерів Python-сервісів

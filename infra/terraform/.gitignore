@@ -1,0 +1,10 @@
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+crash.log
+*.tfvars
+*.tfvars.json
+# локальні перевизначення (наприклад, провайдер на LocalStack для перевірки без AWS)
+*_override.tf
